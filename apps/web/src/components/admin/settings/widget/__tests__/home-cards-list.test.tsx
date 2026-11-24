@@ -5,7 +5,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { WidgetHomeCard } from '@/lib/shared/types/settings'
 
-const { HomeCardsList } = await import('../home-cards-list')
+const { HomeCardsList, normalizeCardUrl } = await import('../home-cards-list')
 
 afterEach(cleanup)
 
@@ -141,12 +141,47 @@ describe('HomeCardsList', () => {
     expect(screen.queryByRole('menuitem', { name: 'Hide' })).toBeNull()
   })
 
-  it('adds a blank link card', async () => {
+  it('adds a link card only once it has a URL — never saves a blank one', async () => {
     const { onChange, user } = setup()
     await user.click(screen.getByRole('button', { name: 'Add link card' }))
+    expect(onChange).not.toHaveBeenCalled()
+
+    const dialog = await screen.findByRole('dialog')
+    const add = within(dialog).getByRole('button', { name: 'Add card' })
+    expect(add).toBeDisabled()
+
+    await user.type(within(dialog).getByLabelText('Title'), 'Status page')
+    await user.type(within(dialog).getByLabelText('URL'), 'status.plannie.io')
+    expect(add).toBeEnabled()
+    await user.click(add)
+
+    expect(onChange).toHaveBeenCalledTimes(1)
     const next = onChange.mock.calls[0][0] as WidgetHomeCard[]
     expect(next).toHaveLength(4)
-    expect(next[3]).toMatchObject({ type: 'link', title: '', url: '' })
+    expect(next[3]).toMatchObject({
+      type: 'link',
+      title: 'Status page',
+      url: 'https://status.plannie.io',
+    })
+  })
+
+  it('cancelling a new link card adds nothing', async () => {
+    const { onChange, user } = setup()
+    await user.click(screen.getByRole('button', { name: 'Add link card' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('will not save an existing link card with its URL cleared', async () => {
+    const { onChange, user } = setup()
+    await user.click(screen.getByRole('button', { name: 'Actions for Pricing' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.clear(within(dialog).getByLabelText('URL'))
+    expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it('disables adding past eight cards', () => {
@@ -163,5 +198,16 @@ describe('HomeCardsList', () => {
   it('shows a non-default audience in the row meta', () => {
     setup({ cards: [{ id: 'f', type: 'feedback', audience: 'identified' }] })
     expect(screen.getByText(/Signed-in users only/)).toBeInTheDocument()
+  })
+})
+
+describe('normalizeCardUrl', () => {
+  it('accepts full URLs, adds https:// to a bare host, rejects junk', () => {
+    expect(normalizeCardUrl('https://plannie.io/help')).toBe('https://plannie.io/help')
+    expect(normalizeCardUrl('  plannie.io ')).toBe('https://plannie.io')
+    expect(normalizeCardUrl('mailto:hello@example.com')).toBe('mailto:hello@example.com')
+    expect(normalizeCardUrl('')).toBeNull()
+    expect(normalizeCardUrl('not a link')).toBeNull()
+    expect(normalizeCardUrl('javascript:alert(1)')).toBeNull()
   })
 })
