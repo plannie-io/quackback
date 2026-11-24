@@ -59,6 +59,27 @@ const AUDIENCE_LABEL: Record<WidgetCardAudience, string> = {
   identified: 'Signed-in users only',
 }
 
+/**
+ * A link card's URL as the server will accept it (`z.string().url()`), with
+ * `https://` added when the admin typed a bare host — or null when unusable.
+ */
+export function normalizeCardUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`
+  try {
+    const url = new URL(withScheme)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:' && url.protocol !== 'mailto:')
+      return null
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.hostname.includes('.')) {
+      return null
+    }
+    return withScheme
+  } catch {
+    return null
+  }
+}
+
 function rowTitle(card: WidgetHomeCard): string {
   return card.title || CARD_TYPE_LABEL[card.type] || card.type
 }
@@ -85,6 +106,9 @@ interface HomeCardsListProps {
 export function HomeCardsList({ cards, onChange, disabled = false }: HomeCardsListProps) {
   const dndId = useId()
   const [editingId, setEditingId] = useState<string | null>(null)
+  // A new link card lives only here until its dialog is saved with a URL —
+  // the server rejects a link card without one, so it is never persisted blank.
+  const [draft, setDraft] = useState<WidgetHomeCard | null>(null)
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -112,9 +136,10 @@ export function HomeCardsList({ cards, onChange, disabled = false }: HomeCardsLi
           variant="outline"
           size="sm"
           disabled={disabled || cards.length >= MAX_HOME_CARDS}
-          onClick={() =>
-            onChange([...cards, { id: crypto.randomUUID(), type: 'link', title: '', url: '' }])
-          }
+          onClick={() => {
+            setEditingId(null)
+            setDraft({ id: crypto.randomUUID(), type: 'link' })
+          }}
         >
           <PlusIcon className="size-3.5 me-1.5" />
           Add link card
@@ -187,17 +212,33 @@ export function HomeCardsList({ cards, onChange, disabled = false }: HomeCardsLi
           }}
         />
       )}
+
+      {draft && !editing && (
+        <EditCardDialog
+          key={draft.id}
+          card={draft}
+          isNew
+          disabled={disabled}
+          onClose={() => setDraft(null)}
+          onSave={(patch) => {
+            onChange([...cards, { ...draft, ...patch }])
+            setDraft(null)
+          }}
+        />
+      )}
     </div>
   )
 }
 
 function EditCardDialog({
   card,
+  isNew = false,
   disabled,
   onClose,
   onSave,
 }: {
   card: WidgetHomeCard
+  isNew?: boolean
   disabled: boolean
   onClose: () => void
   onSave: (patch: Partial<WidgetHomeCard>) => void
@@ -206,16 +247,23 @@ function EditCardDialog({
   const [subtitle, setSubtitle] = useState(card.subtitle ?? '')
   const [url, setUrl] = useState(card.url ?? '')
   const [audience, setAudience] = useState<WidgetCardAudience>(card.audience ?? 'everyone')
+  const [urlTouched, setUrlTouched] = useState(false)
   const isLink = card.type === 'link'
+  const normalizedUrl = isLink ? normalizeCardUrl(url) : null
+  const urlInvalid = isLink && normalizedUrl === null
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (urlInvalid) {
+      setUrlTouched(true)
+      return
+    }
     const patch: Partial<WidgetHomeCard> = {
       title: title.trim() || undefined,
       subtitle: subtitle.trim() || undefined,
       audience: audience === 'everyone' ? undefined : audience,
     }
-    if (isLink) patch.url = url.trim()
+    if (isLink && normalizedUrl) patch.url = normalizedUrl
     onSave(patch)
   }
 
@@ -223,7 +271,9 @@ function EditCardDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Edit {CARD_TYPE_LABEL[card.type].toLowerCase()} card</DialogTitle>
+          <DialogTitle>
+            {isNew ? 'Add' : 'Edit'} {CARD_TYPE_LABEL[card.type].toLowerCase()} card
+          </DialogTitle>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2">
@@ -257,8 +307,17 @@ function EditCardDialog({
                 maxLength={2000}
                 placeholder="https://example.com"
                 onChange={(e) => setUrl(e.target.value)}
+                onBlur={() => setUrlTouched(true)}
+                aria-invalid={urlTouched && urlInvalid}
+                aria-describedby={urlTouched && urlInvalid ? 'home-card-url-error' : undefined}
+                autoFocus={isNew}
                 disabled={disabled}
               />
+              {urlTouched && urlInvalid && (
+                <p id="home-card-url-error" className="text-[13px] text-destructive">
+                  Enter a link, like https://example.com
+                </p>
+              )}
             </div>
           )}
           <div className="space-y-2">
@@ -284,8 +343,8 @@ function EditCardDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={disabled}>
-              Save changes
+            <Button type="submit" disabled={disabled || urlInvalid}>
+              {isNew ? 'Add card' : 'Save changes'}
             </Button>
           </DialogFooter>
         </form>
